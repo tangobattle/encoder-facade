@@ -23,7 +23,10 @@
 //!
 //! Codec configuration arrives the same way as on native, just from a
 //! different place: the first chunk's `decoderConfig.description` holds
-//! the `avcC` record for H.264 and the `AudioSpecificConfig` for AAC.
+//! the `avcC` record for H.264 and the `AudioSpecificConfig` for AAC —
+//! except on WebKit, which answers the latter with AudioToolbox's magic
+//! cookie wrapped around it (see [`crate::aac`]), so what a stream
+//! stores is what the description *held* rather than the description.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -187,7 +190,7 @@ impl WebCodecsBackend {
 
     fn make_video(settings: &Settings, error: &Rc<RefCell<Option<String>>>) -> crate::Result<(VideoEncoder, Stream)> {
         let incoming: Shared = Rc::new(RefCell::new(Incoming::default()));
-        let output = chunk_callback(incoming.clone());
+        let output = chunk_callback(incoming.clone(), verbatim);
         let failed = error_callback(error.clone());
         let encoder = VideoEncoder::new(&obj(&[
             ("output", output.as_ref().clone()),
@@ -234,14 +237,21 @@ impl WebCodecsBackend {
     }
 
     fn make_audio(settings: &Settings, error: &Rc<RefCell<Option<String>>>) -> crate::Result<(AudioEncoder, Stream)> {
+        let audio = &settings.audio;
         let incoming: Shared = Rc::new(RefCell::new(Incoming::default()));
-        let output = chunk_callback(incoming.clone());
+        // AAC is the one whose description a browser is entitled to
+        // report wrapped up in something else; FLAC's is the STREAMINFO
+        // the containers take as-is.
+        let config: fn(Vec<u8>) -> Vec<u8> = match audio.codec {
+            AudioCodec::Aac { .. } => crate::aac::specific_config,
+            AudioCodec::Flac => verbatim,
+        };
+        let output = chunk_callback(incoming.clone(), config);
         let failed = error_callback(error.clone());
         let encoder = AudioEncoder::new(&obj(&[
             ("output", output.as_ref().clone()),
             ("error", failed.as_ref().clone()),
         ]));
-        let audio = &settings.audio;
         let codec = match audio.codec {
             AudioCodec::Aac { .. } => "mp4a.40.2",
             AudioCodec::Flac => "flac",
@@ -312,7 +322,10 @@ impl WebCodecsBackend {
 
 /// The `output` callback: copy the chunk's bytes out, and pick up the
 /// codec configuration the first one's metadata carries.
-fn chunk_callback(incoming: Shared) -> Closure<dyn FnMut(JsValue, JsValue)> {
+///
+/// `config` turns what the browser reported into the form the muxers
+/// take — [`verbatim`] for everything whose description is already it.
+fn chunk_callback(incoming: Shared, config: fn(Vec<u8>) -> Vec<u8>) -> Closure<dyn FnMut(JsValue, JsValue)> {
     Closure::new(move |chunk: JsValue, metadata: JsValue| {
         let chunk: EncodedChunk = chunk.unchecked_into();
         let mut data = vec![0u8; chunk.byte_length() as usize];
@@ -324,11 +337,17 @@ fn chunk_callback(incoming: Shared) -> Closure<dyn FnMut(JsValue, JsValue)> {
         let mut incoming = incoming.borrow_mut();
         if incoming.codec_private.is_none() {
             if let Some(description) = decoder_description(&metadata) {
-                incoming.codec_private = Some(description);
+                incoming.codec_private = Some(config(description));
             }
         }
         incoming.units.push((keyframe, data));
     })
+}
+
+/// The description as reported — what a codec whose browsers all answer
+/// with the configuration itself needs doing to it.
+fn verbatim(description: Vec<u8>) -> Vec<u8> {
+    description
 }
 
 /// `metadata.decoderConfig.description`, as bytes.

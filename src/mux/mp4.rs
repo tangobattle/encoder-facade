@@ -77,9 +77,13 @@ enum TrackKind {
 impl Mp4Muxer {
     pub fn new(config: MuxConfig) -> crate::Result<Self> {
         // Refuse a codec MP4 can't carry before writing a byte, rather
-        // than at the close when the sample entry can't be built.
+        // than at the close when the sample entry can't be built — and
+        // likewise a configuration the sample entry couldn't state, so
+        // an export that can only end in a dead audio track says so
+        // before it encodes a whole recording.
         for audio in &config.audio {
             Container::Mp4.accepts(config.video.codec, audio.codec)?;
+            audio_sample_entry(audio)?;
         }
         let mut tracks = vec![Track::new(
             config.video.timescale,
@@ -487,9 +491,12 @@ fn video_sample_entry(video: &VideoTrackInfo) -> crate::Result<mp4_atom::Codec> 
 /// reported.
 ///
 /// mp4-atom models that config by its fields rather than as a blob and
-/// re-encodes it, so the two bytes are unpacked here: 5 bits of audio
-/// object type, 4 of sampling frequency index, 4 of channel configuration
-/// (ISO/IEC 14496-3).
+/// re-encodes it, so the two bytes are unpacked here (see
+/// [`crate::aac`]): 5 bits of audio object type, 4 of sampling frequency
+/// index, 4 of channel configuration (ISO/IEC 14496-3). A config those
+/// three fields can't state is refused rather than rounded off — an
+/// `esds` describing a stream the encoder didn't produce mixes and
+/// plays, it just carries audio nothing will decode.
 fn audio_sample_entry(audio: &AudioTrackInfo) -> crate::Result<mp4_atom::Codec> {
     // FLAC reaches Matroska instead; `Container::accepts` refuses it
     // here before an encoder is spawned.
@@ -499,14 +506,14 @@ fn audio_sample_entry(audio: &AudioTrackInfo) -> crate::Result<mp4_atom::Codec> 
             audio.codec
         )));
     };
-    let (a, b) = match audio.codec_private.as_slice() {
-        [a, b, ..] => (*a, *b),
-        other => {
-            return Err(crate::Error::bitstream(
-                "AAC",
-                format!("expected a 2-byte AudioSpecificConfig, got {other:?}"),
-            ))
-        }
+    let Some(config) = crate::aac::parse(&audio.codec_private) else {
+        return Err(crate::Error::bitstream(
+            "AAC",
+            format!(
+                "expected an AudioSpecificConfig this esds can state, got {:?}",
+                audio.codec_private
+            ),
+        ));
     };
     Ok(mp4_atom::Mp4a {
         audio: mp4_atom::Audio {
@@ -527,9 +534,9 @@ fn audio_sample_entry(audio: &AudioTrackInfo) -> crate::Result<mp4_atom::Codec> 
                     max_bitrate: 0,
                     avg_bitrate: 0,
                     dec_specific: mp4_atom::esds::DecoderSpecific {
-                        profile: a >> 3,
-                        freq_index: ((a & 0b111) << 1) | (b >> 7),
-                        chan_conf: (b >> 3) & 0b1111,
+                        profile: config.object_type,
+                        freq_index: config.frequency_index,
+                        chan_conf: config.channels,
                     },
                 },
                 sl_config: mp4_atom::esds::SLConfig::default(),
@@ -752,6 +759,29 @@ mod tests {
             audio.edts.is_some(),
             "the AAC track needs an edit list to trim its priming"
         );
+        let mp4_atom::Codec::Mp4a(mp4a) = &audio.mdia.minf.stbl.stsd.codecs[0] else {
+            panic!("the audio track should be an mp4a sample entry");
+        };
+        let spec = &mp4a.esds.es_desc.dec_config.dec_specific;
+        assert_eq!(
+            (spec.profile, spec.freq_index, spec.chan_conf),
+            (2, 3, 2),
+            "AAC-LC, 48 kHz, stereo — the config the track was given"
+        );
+    }
+
+    /// A track described by a config the `esds` can't state is one no
+    /// decoder will play, and a file that carries it looks fine: it
+    /// muxes, and its video plays over silence. So the muxer refuses it
+    /// instead. (What reached it here is a whole ES descriptor chain,
+    /// which is what WebKit reports for AAC — [`crate::aac`] unwraps
+    /// that at the backend, and this is the backstop for anything it
+    /// doesn't recognise.)
+    #[test]
+    fn an_unusable_audio_config_is_refused_rather_than_written() {
+        let mut config = config();
+        config.audio[0].codec_private = vec![0x03, 0x80, 0x80, 0x80, 0x22, 0x00];
+        assert!(Mp4Muxer::new(config).is_err());
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub mod mux;
 pub mod packet;
 pub mod settings;
 
+mod aac;
 mod cancel;
 mod error;
 mod output;
