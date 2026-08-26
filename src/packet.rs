@@ -2,7 +2,7 @@
 //! plus the per-track facts a container needs to describe the stream it
 //! belongs to.
 
-use crate::settings::{AudioCodec, ColorInfo, VideoCodec};
+use crate::settings::{AudioCodec, ColorInfo, SampleRate, VideoCodec};
 
 /// One encoded access unit — a video frame or an audio frame — ready to
 /// be muxed.
@@ -50,7 +50,7 @@ pub struct VideoTrackInfo {
 #[derive(Clone, Debug)]
 pub struct AudioTrackInfo {
     pub codec: AudioCodec,
-    pub sample_rate: u32,
+    pub sample_rate: SampleRate,
     pub channels: u8,
     /// `AudioSpecificConfig` for AAC, `fLaC` magic plus metadata blocks
     /// for FLAC.
@@ -71,10 +71,11 @@ impl AudioTrackInfo {
     /// The priming delay in nanoseconds, for containers that want it as a
     /// duration.
     pub fn codec_delay_ns(&self) -> u64 {
-        if self.sample_rate == 0 {
+        if self.sample_rate.numerator == 0 || self.sample_rate.denominator == 0 {
             return 0;
         }
-        (self.codec_delay_samples as u128 * 1_000_000_000 / self.sample_rate as u128) as u64
+        (self.codec_delay_samples as u128 * self.sample_rate.denominator as u128 * 1_000_000_000
+            / self.sample_rate.numerator as u128) as u64
     }
 }
 
@@ -113,7 +114,7 @@ mod tests {
     fn aac_priming_is_one_frame_at_48k() {
         let info = AudioTrackInfo {
             codec: AudioCodec::Aac { bitrate: 384_000 },
-            sample_rate: 48_000,
+            sample_rate: SampleRate::integer(48_000),
             channels: 2,
             codec_private: vec![],
             codec_delay_samples: crate::settings::AAC_SAMPLES_PER_FRAME,

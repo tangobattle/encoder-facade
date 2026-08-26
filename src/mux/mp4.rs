@@ -91,7 +91,11 @@ impl Mp4Muxer {
             TrackKind::Video(config.video.clone()),
         )];
         for audio in &config.audio {
-            tracks.push(Track::new(audio.sample_rate, true, TrackKind::Audio(audio.clone())));
+            tracks.push(Track::new(
+                audio.sample_rate.integer_hz().expect("MP4 validation requires an integer audio rate"),
+                true,
+                TrackKind::Audio(audio.clone()),
+            ));
         }
         let mut muxer = Self {
             config,
@@ -455,7 +459,12 @@ fn video_sample_entry(video: &VideoTrackInfo) -> crate::Result<mp4_atom::Codec> 
     // Exhaustive on purpose: a new video codec needs its own sample
     // entry, and should fail to compile here rather than be written out
     // as `avc1`.
-    let VideoCodec::H264 { .. } = video.codec;
+    let VideoCodec::H264 { .. } = video.codec else {
+        return Err(crate::Error::internal(format!(
+            "MP4 has no sample entry here for {:?}",
+            video.codec
+        )));
+    };
     // The bare record the backend read out of the stream, no box header
     // around it.
     let avcc = mp4_atom::Avcc::decode_body(&mut video.codec_private.as_slice())
@@ -520,7 +529,10 @@ fn audio_sample_entry(audio: &AudioTrackInfo) -> crate::Result<mp4_atom::Codec> 
             data_reference_index: 1,
             channel_count: audio.channels as u16,
             sample_size: 16,
-            sample_rate: mp4_atom::FixedPoint::new(audio.sample_rate as u16, 0),
+            sample_rate: mp4_atom::FixedPoint::new(
+                audio.sample_rate.integer_hz().expect("MP4 validation requires an integer audio rate") as u16,
+                0,
+            ),
         },
         esds: mp4_atom::Esds {
             es_desc: mp4_atom::esds::EsDescriptor {
@@ -609,7 +621,7 @@ mod tests {
             },
             audio: vec![AudioTrackInfo {
                 codec: AudioCodec::Aac { bitrate: 384_000 },
-                sample_rate: 48_000,
+                sample_rate: 48_000.into(),
                 channels: 2,
                 codec_private: vec![0x11, 0x90],
                 codec_delay_samples: 1024,

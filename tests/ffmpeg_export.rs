@@ -82,7 +82,7 @@ fn settings(container: Container, video: VideoCodec, audio: AudioCodec) -> Setti
         },
         audio: AudioSettings {
             codec: audio,
-            sample_rate: SAMPLE_RATE,
+            sample_rate: SAMPLE_RATE.into(),
             channels: CHANNELS,
         },
         container,

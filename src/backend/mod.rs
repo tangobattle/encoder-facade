@@ -1,10 +1,11 @@
 //! The encoder interface [`crate::Session`] drives.
 //!
-//! Two implementations exist — ffmpeg subprocesses on native,
-//! WebCodecs in the browser — and everything downstream of this trait
-//! (timing, interleaving, muxing, chapters) is shared. Tracks are
-//! numbered the way the containers number them: 0 is video, 1 and up are
-//! the audio tracks in order.
+//! Encoded output uses ffmpeg subprocesses on native or WebCodecs in the
+//! browser. The Matroska archival profile uses [`RawBackend`] on either
+//! target, because its RGB and PCM are already in their output form.
+//! Everything downstream of this trait (timing, interleaving, muxing,
+//! chapters) is shared. Tracks are numbered the way the containers
+//! number them: 0 is video, 1 and up are the audio tracks in order.
 //!
 //! Encoders are pipelines, not functions: work goes in, packets come out
 //! later, and the ffmpeg path has an operating system pipe in between.
@@ -14,7 +15,7 @@
 //! serve a blocking backend and an event-loop one without either
 //! pretending to be the other.
 
-use crate::Packet;
+use crate::{Canceller, Packet, Settings, VideoCodec};
 
 /// Track index of the video stream. Audio tracks follow it.
 pub const VIDEO_TRACK: usize = 0;
@@ -79,19 +80,94 @@ pub trait Backend {
 pub(crate) mod ffmpeg;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod webcodecs;
+mod raw;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use ffmpeg::FfmpegBackend;
 #[cfg(target_arch = "wasm32")]
 pub use webcodecs::WebCodecsBackend;
+pub use raw::RawBackend;
 
-/// The encoder this target has — ffmpeg subprocesses natively, WebCodecs
-/// in the browser.
+/// The backend selected from the settings and target.
 ///
-/// There is exactly one per platform, so which to use isn't a choice a
-/// caller makes: it's what [`Session::new`](crate::Session::new) opens,
-/// and the reason nothing above this crate has to know a backend exists.
-#[cfg(not(target_arch = "wasm32"))]
-pub type PlatformBackend = FfmpegBackend;
-#[cfg(target_arch = "wasm32")]
-pub type PlatformBackend = WebCodecsBackend;
+/// Raw RGB/PCM uses [`RawBackend`] on every target. Encoded settings use
+/// ffmpeg natively and WebCodecs in a browser. [`Session::new`] makes the
+/// selection, so callers do not need a platform `cfg` or a backend knob.
+pub enum PlatformBackend {
+    Raw(RawBackend),
+    #[cfg(not(target_arch = "wasm32"))]
+    Encoded(FfmpegBackend),
+    #[cfg(target_arch = "wasm32")]
+    Encoded(WebCodecsBackend),
+}
+
+impl PlatformBackend {
+    pub fn open(settings: &Settings, canceller: &Canceller) -> crate::Result<Self> {
+        if matches!(settings.video.codec, VideoCodec::RawRgb24) {
+            Ok(Self::Raw(RawBackend::open(settings, canceller)?))
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            return Ok(Self::Encoded(FfmpegBackend::open(settings, canceller)?));
+            #[cfg(target_arch = "wasm32")]
+            return Ok(Self::Encoded(WebCodecsBackend::open(settings, canceller)?));
+        }
+    }
+}
+
+impl Backend for PlatformBackend {
+    fn submit_video(&mut self, frame: &[u8]) -> crate::Result<()> {
+        match self {
+            Self::Raw(backend) => backend.submit_video(frame),
+            Self::Encoded(backend) => backend.submit_video(frame),
+        }
+    }
+
+    fn submit_audio(&mut self, track: usize, samples: &[i16]) -> crate::Result<()> {
+        match self {
+            Self::Raw(backend) => backend.submit_audio(track, samples),
+            Self::Encoded(backend) => backend.submit_audio(track, samples),
+        }
+    }
+
+    fn poll(&mut self) -> crate::Result<Vec<(usize, Packet)>> {
+        match self {
+            Self::Raw(backend) => backend.poll(),
+            Self::Encoded(backend) => backend.poll(),
+        }
+    }
+
+    fn queue_depth(&self) -> u32 {
+        match self {
+            Self::Raw(backend) => backend.queue_depth(),
+            Self::Encoded(backend) => backend.queue_depth(),
+        }
+    }
+
+    fn codec_private(&self, track: usize) -> Option<Vec<u8>> {
+        match self {
+            Self::Raw(backend) => backend.codec_private(track),
+            Self::Encoded(backend) => backend.codec_private(track),
+        }
+    }
+
+    fn codec_delay_samples(&self, track: usize) -> u64 {
+        match self {
+            Self::Raw(backend) => backend.codec_delay_samples(track),
+            Self::Encoded(backend) => backend.codec_delay_samples(track),
+        }
+    }
+
+    fn begin_flush(&mut self) -> crate::Result<()> {
+        match self {
+            Self::Raw(backend) => backend.begin_flush(),
+            Self::Encoded(backend) => backend.begin_flush(),
+        }
+    }
+
+    fn poll_flush(&mut self) -> crate::Result<bool> {
+        match self {
+            Self::Raw(backend) => backend.poll_flush(),
+            Self::Encoded(backend) => backend.poll_flush(),
+        }
+    }
+}

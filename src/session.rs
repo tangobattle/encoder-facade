@@ -60,7 +60,10 @@ impl<B: Backend> Session<B> {
     pub fn with_backend(backend: B, settings: Settings) -> crate::Result<Self> {
         settings.validate()?;
         let mut timescales = vec![settings.video.timescale];
-        timescales.extend(std::iter::repeat_n(settings.audio.sample_rate, settings.audio_tracks));
+        timescales.extend(std::iter::repeat_n(
+            settings.audio.sample_rate.numerator,
+            settings.audio_tracks,
+        ));
         Ok(Self {
             backend,
             muxer: None,
@@ -309,7 +312,7 @@ mod tests {
             },
             audio: AudioSettings {
                 codec: AudioCodec::Aac { bitrate: 384_000 },
-                sample_rate: 48_000,
+                sample_rate: 48_000.into(),
                 channels: 2,
             },
             container: Container::Matroska,

@@ -12,9 +12,8 @@
 //!
 //!   * [`settings`] — what to produce: codecs, quality, geometry,
 //!     timebase. The caller's choices, all checked before anything runs.
-//!   * [`backend`] — the encoders. `FfmpegBackend` runs a subprocess per
-//!     stream and reads back the fragmented MP4 each one writes;
-//!     `WebCodecsBackend` drives the browser's encoders on wasm32.
+//!   * [`backend`] — ffmpeg subprocesses natively, browser WebCodecs on
+//!     wasm32, or an encoder-free raw RGB/PCM path on either target.
 //!   * [`packet`] — what comes out of them and goes into a container.
 //!   * [`mux`] — the containers: MP4 and Matroska.
 //!   * [`Session`] — the pipeline: interleaves packets and drives the
@@ -25,10 +24,9 @@
 //! plugs in by implementing [`Backend`] and a new container by
 //! implementing [`mux::Muxer`], with nothing else changing.
 //!
-//! Neither seam is a decision a caller has to make. There is one encoder
-//! per target — ffmpeg natively, WebCodecs in a browser — so
-//! [`Session::new`] opens [`PlatformBackend`] and nothing above this
-//! crate has to know a backend exists, let alone `#[cfg]` on one.
+//! Neither seam is a decision a caller has to make. [`Session::new`]
+//! opens [`PlatformBackend`], which selects the raw path for raw settings
+//! and otherwise chooses ffmpeg or WebCodecs for the target.
 //!
 //! Nothing here does I/O. A session produces bytes to append and, at the
 //! close, [`mux::Fixup`]s that finish the parts written earlier — so a
@@ -54,7 +52,7 @@ pub use mux::{Chapter, Container};
 pub use output::Output;
 pub use packet::{AudioTrackInfo, Packet, VideoTrackInfo};
 pub use session::Session;
-pub use settings::{AudioCodec, AudioSettings, ColorInfo, H264Quality, Settings, VideoCodec, VideoSettings};
+pub use settings::{AudioCodec, AudioSettings, ColorInfo, H264Quality, SampleRate, Settings, VideoCodec, VideoSettings};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::FfmpegBackend;

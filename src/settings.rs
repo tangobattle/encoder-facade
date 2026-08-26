@@ -6,10 +6,10 @@
 //! The codec list is deliberately short. Every codec costs a sample
 //! entry in one muxer, a track header in the other and a command line in
 //! the backend, so the ones here are the ones an export actually asks
-//! for: H.264 with AAC in MP4, and H.264 with FLAC in Matroska for the
-//! lossless stop. All four are encoders the browser has too, so the two
-//! backends produce the same files rather than each having a format only
-//! it can write.
+//! for: H.264 with AAC in MP4, and raw RGB with PCM in Matroska for the
+//! archival stop. The raw pair bypasses a platform encoder entirely, so
+//! native and browser exports produce the same bytes without asking an
+//! integer-rate codec to describe a fractional hardware clock.
 
 use crate::error::check;
 use crate::mux::Container;
@@ -18,6 +18,9 @@ use crate::mux::Container;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCodec {
     H264 { quality: H264Quality },
+    /// Tightly packed RGB24 frames. Matroska carries these as
+    /// `V_UNCOMPRESSED` with an RGB24 FourCC.
+    RawRgb24,
 }
 
 /// How hard the H.264 encoder should work. Quality-targeted rather than
@@ -45,6 +48,49 @@ pub enum AudioCodec {
     /// Per-track bitrate in bits per second.
     Aac { bitrate: u32 },
     Flac,
+    /// Interleaved signed 16-bit little-endian PCM.
+    PcmS16Le,
+}
+
+/// A sample clock as an exact rational number of frames per second.
+///
+/// Audio codecs and operating-system APIs usually take a whole-Hz rate,
+/// but hardware does not have to produce one: the DS SPU runs at
+/// 33,513,982 / 1,024 Hz. Keeping the fraction also gives raw PCM packets
+/// an integer timebase: `numerator` ticks per second and `denominator`
+/// ticks per sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleRate {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl SampleRate {
+    pub const fn new(numerator: u32, denominator: u32) -> Self {
+        Self { numerator, denominator }
+    }
+
+    pub const fn integer(hz: u32) -> Self {
+        Self::new(hz, 1)
+    }
+
+    pub fn as_f64(self) -> f64 {
+        self.numerator as f64 / self.denominator as f64
+    }
+
+    pub const fn integer_hz(self) -> Option<u32> {
+        if self.denominator == 1 {
+            Some(self.numerator)
+        } else {
+            None
+        }
+    }
+}
+
+impl From<u32> for SampleRate {
+    fn from(value: u32) -> Self {
+        Self::integer(value)
+    }
 }
 
 /// Samples per AAC frame with `frameLengthFlag` clear, which is what
@@ -73,6 +119,14 @@ impl ColorInfo {
         primaries: 1,
         transfer: 13,
         matrix: 1,
+        full_range: true,
+    };
+
+    /// Full-range sRGB stored as RGB rather than converted to YCbCr.
+    pub const SRGB_RGB_FULL: ColorInfo = ColorInfo {
+        primaries: 1,
+        transfer: 13,
+        matrix: 0,
         full_range: true,
     };
 }
@@ -134,7 +188,7 @@ impl VideoSettings {
 pub struct AudioSettings {
     /// Which codec, with its bitrate if it has one.
     pub codec: AudioCodec,
-    pub sample_rate: u32,
+    pub sample_rate: SampleRate,
     pub channels: u8,
 }
 
@@ -169,7 +223,19 @@ impl Settings {
         );
         check!(self.video.frame_duration > 0, "frame duration must be nonzero");
         check!(self.video.timescale > 0, "timescale must be nonzero");
-        check!(self.audio.sample_rate > 0, "sample rate must be nonzero");
+        check!(
+            self.audio.sample_rate.numerator > 0 && self.audio.sample_rate.denominator > 0,
+            "sample rate must be nonzero"
+        );
+        check!(self.audio.channels > 0, "an export needs at least one audio channel");
+        let raw_video = matches!(self.video.codec, VideoCodec::RawRgb24);
+        let raw_audio = matches!(self.audio.codec, AudioCodec::PcmS16Le);
+        check!(raw_video == raw_audio, "raw RGB and PCM must be selected together");
+        check!(!raw_video || self.video.scale == 1, "raw RGB cannot be scaled by an encoder");
+        check!(
+            raw_audio || self.audio.sample_rate.integer_hz().is_some(),
+            "encoded audio requires an integer sample rate"
+        );
         self.container.accepts(self.video.codec, self.audio.codec)?;
         Ok(())
     }

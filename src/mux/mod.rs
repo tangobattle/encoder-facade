@@ -23,8 +23,8 @@ mod mp4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Container {
     Mp4,
-    /// Matroska: carries every codec here, including the lossless
-    /// pairing MP4 can't.
+    /// Matroska: carries every codec here, including raw RGB/PCM and the
+    /// encoded lossless pairing MP4 can't.
     Matroska,
 }
 
@@ -38,7 +38,7 @@ impl Container {
         // 14496 is unambiguous about rather than half-supporting a
         // second.
         let ok = match self {
-            Container::Mp4 => matches!(audio, AudioCodec::Aac { .. }),
+            Container::Mp4 => matches!(video, VideoCodec::H264 { .. }) && matches!(audio, AudioCodec::Aac { .. }),
             Container::Matroska => true,
         };
         if !ok {

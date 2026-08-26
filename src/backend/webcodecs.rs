@@ -163,6 +163,9 @@ impl WebCodecsBackend {
     /// browser encoder is closed by dropping it, not killed.
     pub fn open(settings: &Settings, _canceller: &crate::Canceller) -> crate::Result<Self> {
         settings.validate()?;
+        if matches!(settings.video.codec, VideoCodec::RawRgb24) {
+            return Err(Error::invalid("raw RGB and PCM bypass the WebCodecs backend"));
+        }
         check_encodable(settings)?;
         let error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let mut streams = Vec::with_capacity(settings.audio_tracks + 1);
@@ -205,6 +208,7 @@ impl WebCodecsBackend {
             // CRF request becomes a rate that suits a small screen
             // capture.
             VideoCodec::H264 { .. } => 4_000_000,
+            VideoCodec::RawRgb24 => unreachable!("raw RGB uses RawBackend"),
         };
         encoder
             .configure(&obj(&[
@@ -245,6 +249,7 @@ impl WebCodecsBackend {
         let config: fn(Vec<u8>) -> Vec<u8> = match audio.codec {
             AudioCodec::Aac { .. } => crate::aac::specific_config,
             AudioCodec::Flac => verbatim,
+            AudioCodec::PcmS16Le => unreachable!("raw PCM uses RawBackend"),
         };
         let output = chunk_callback(incoming.clone(), config);
         let failed = error_callback(error.clone());
@@ -255,10 +260,15 @@ impl WebCodecsBackend {
         let codec = match audio.codec {
             AudioCodec::Aac { .. } => "mp4a.40.2",
             AudioCodec::Flac => "flac",
+            AudioCodec::PcmS16Le => unreachable!("raw PCM uses RawBackend"),
         };
+        let sample_rate = audio
+            .sample_rate
+            .integer_hz()
+            .expect("encoded audio validation requires an integer rate");
         let mut config = vec![
             ("codec", JsValue::from_str(codec)),
-            ("sampleRate", JsValue::from_f64(audio.sample_rate as f64)),
+            ("sampleRate", JsValue::from_f64(sample_rate as f64)),
             ("numberOfChannels", JsValue::from_f64(audio.channels as f64)),
         ];
         // Only the lossy codec takes a rate, and a browser is entitled
@@ -418,10 +428,16 @@ impl Backend for WebCodecsBackend {
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let array = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
         array.copy_from(&bytes);
-        let timestamp = self.audio_frames_sent[track] as f64 * 1_000_000.0 / self.settings.audio.sample_rate as f64;
+        let sample_rate = self
+            .settings
+            .audio
+            .sample_rate
+            .integer_hz()
+            .expect("encoded audio validation requires an integer rate");
+        let timestamp = self.audio_frames_sent[track] as f64 * 1_000_000.0 / sample_rate as f64;
         let data = AudioData::new(&obj(&[
             ("format", JsValue::from_str("s16")),
-            ("sampleRate", JsValue::from_f64(self.settings.audio.sample_rate as f64)),
+            ("sampleRate", JsValue::from_f64(sample_rate as f64)),
             ("numberOfFrames", JsValue::from_f64(frames as f64)),
             ("numberOfChannels", JsValue::from_f64(channels as f64)),
             ("timestamp", JsValue::from_f64(timestamp)),
@@ -601,6 +617,7 @@ fn audio_packet_samples(codec: AudioCodec, data: &[u8]) -> u64 {
     match codec {
         AudioCodec::Aac { .. } => AAC_SAMPLES_PER_FRAME,
         AudioCodec::Flac => flac_frame_blocksize(data).unwrap_or(FLAC_FALLBACK_BLOCKSIZE),
+        AudioCodec::PcmS16Le => unreachable!("raw PCM uses RawBackend"),
     }
 }
 

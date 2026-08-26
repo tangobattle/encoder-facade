@@ -180,12 +180,16 @@ impl Encoder {
 
     /// Spawn one audio encoder.
     pub fn audio(ffmpeg: &Path, settings: &AudioSettings, canceller: &Canceller) -> crate::Result<Self> {
+        let sample_rate = settings
+            .sample_rate
+            .integer_hz()
+            .ok_or_else(|| Error::internal("ffmpeg audio requires an integer sample rate"))?;
         let mut command = base_command(ffmpeg);
         command.args([
             "-f",
             "s16le",
             "-ar",
-            &settings.sample_rate.to_string(),
+            &sample_rate.to_string(),
             "-ac",
             &settings.channels.to_string(),
             "-i",
@@ -197,7 +201,7 @@ impl Encoder {
         // An audio track's timebase is its sample rate, which is what
         // the MP4 muxer uses unasked — so a packet's duration arrives
         // already counted in samples.
-        Self::spawn(command, canceller, settings.sample_rate)
+        Self::spawn(command, canceller, sample_rate)
     }
 
     fn spawn(mut command: Command, canceller: &Canceller, timescale: u32) -> crate::Result<Self> {
@@ -415,6 +419,9 @@ impl FfmpegBackend {
     pub fn with_ffmpeg(settings: &Settings, ffmpeg: PathBuf, canceller: &Canceller) -> crate::Result<Self> {
         settings.validate()?;
         canceller.check()?;
+        if matches!(settings.video.codec, VideoCodec::RawRgb24) {
+            return Err(Error::invalid("raw RGB and PCM bypass the ffmpeg backend"));
+        }
         let path = ffmpeg;
         check_formats(&path, &required_formats())?;
 
@@ -490,6 +497,7 @@ impl Backend for FfmpegBackend {
             // here — the one place that knows which encoder produced it.
             AudioCodec::Aac { .. } => AAC_SAMPLES_PER_FRAME,
             AudioCodec::Flac => 0,
+            AudioCodec::PcmS16Le => unreachable!("raw PCM uses RawBackend"),
         }
     }
 
@@ -538,7 +546,9 @@ fn base_command(ffmpeg: &Path) -> Command {
 fn video_encode_args(settings: &VideoSettings) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let scale = settings.scale;
-    let VideoCodec::H264 { quality } = settings.codec;
+    let VideoCodec::H264 { quality } = settings.codec else {
+        unreachable!("raw RGB uses RawBackend");
+    };
     match quality {
         H264Quality::Lossless => {
             // RGB in, RGB out: no color conversion, nothing to lose. An
@@ -609,8 +619,16 @@ fn audio_encode_args(settings: &AudioSettings) -> Vec<String> {
             args.extend(["-b:a".into(), bitrate.to_string()]);
         }
         AudioCodec::Flac => args.extend(["-c:a", "flac"].map(String::from)),
+        AudioCodec::PcmS16Le => unreachable!("raw PCM uses RawBackend"),
     }
-    args.extend(["-ar".into(), settings.sample_rate.to_string()]);
+    args.extend([
+        "-ar".into(),
+        settings
+            .sample_rate
+            .integer_hz()
+            .expect("encoded audio validation requires an integer rate")
+            .to_string(),
+    ]);
     args.extend(["-ac".into(), settings.channels.to_string()]);
     args
 }

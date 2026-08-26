@@ -130,6 +130,7 @@ impl MatroskaMuxer {
             codec_id: CodecId(
                 match video.codec {
                     VideoCodec::H264 { .. } => "V_MPEG4/ISO/AVC",
+                    VideoCodec::RawRgb24 => "V_UNCOMPRESSED",
                 }
                 .into(),
             ),
@@ -137,8 +138,13 @@ impl MatroskaMuxer {
                 .then(|| CodecPrivate(Bytes::from(video.codec_private.clone()))),
             default_duration: Some(DefaultDuration(ticks_to_ns(video.frame_duration, video.timescale))),
             video: Some(Video {
+                flag_interlaced: FlagInterlaced(2),
                 pixel_width: PixelWidth(video.width as u64),
                 pixel_height: PixelHeight(video.height as u64),
+                // FFmpeg's rawvideo tag for packed RGB24: the fourth
+                // FourCC byte is the numeric bits-per-pixel value.
+                uncompressed_fourcc: matches!(video.codec, VideoCodec::RawRgb24)
+                    .then(|| UncompressedFourcc(Bytes::from_static(&[b'R', b'G', b'B', 24]))),
                 colour: video.color.map(|c| Colour {
                     primaries: Primaries(c.primaries as u64),
                     transfer_characteristics: TransferCharacteristics(c.transfer as u64),
@@ -162,6 +168,7 @@ impl MatroskaMuxer {
                     match audio.codec {
                         AudioCodec::Aac { .. } => "A_AAC",
                         AudioCodec::Flac => "A_FLAC",
+                        AudioCodec::PcmS16Le => "A_PCM/INT/LIT",
                     }
                     .into(),
                 ),
@@ -171,8 +178,9 @@ impl MatroskaMuxer {
                 // lines up with the video.
                 codec_delay: CodecDelay(audio.codec_delay_ns()),
                 audio: Some(Audio {
-                    sampling_frequency: SamplingFrequency(audio.sample_rate as f64),
+                    sampling_frequency: SamplingFrequency(audio.sample_rate.as_f64()),
                     channels: Channels(audio.channels as u64),
+                    bit_depth: matches!(audio.codec, AudioCodec::PcmS16Le).then(|| BitDepth(16)),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -196,7 +204,7 @@ impl Muxer for MatroskaMuxer {
                 .audio
                 .get(track - 1)
                 .ok_or_else(|| crate::Error::internal(format!("no audio track {}", track - 1)))?;
-            audio.sample_rate
+            audio.sample_rate.numerator
         };
         let ms = ms_from_ticks(packet.pts, timescale);
 
@@ -506,7 +514,7 @@ mod tests {
             },
             audio: vec![AudioTrackInfo {
                 codec: AudioCodec::Aac { bitrate: 384_000 },
-                sample_rate: 48_000,
+                sample_rate: 48_000.into(),
                 channels: 2,
                 codec_private: vec![0x11, 0x90],
                 codec_delay_samples: 1024,
